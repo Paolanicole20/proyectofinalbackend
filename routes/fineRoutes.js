@@ -4,7 +4,7 @@ const finesController = require('../controllers/fineController');
 const auth = require('../middlewares/authMiddleware');
 const checkRole = require('../middlewares/checkRoleMiddleware');
 
-
+router.post('/', auth, finesController.createFine);
 router.get('/', auth, finesController.getFine); 
 router.get('/:id', auth, finesController.getFineById);
 router.put('/:id/pay', auth, finesController.pagarFine); 

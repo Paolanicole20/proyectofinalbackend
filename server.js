@@ -3,7 +3,6 @@ const express = require('express');
 const connectDB = require('./config/mongoConfig');
 const cors = require('cors');
 
-
 const app = express();
 const { createAdmin } = require('./libs/initialSetup');
 
@@ -14,7 +13,10 @@ connectDB();
 app.use(cors());
 app.use(express.json());
 
-// 3. Importación y uso de Rutas
+// 3. Configuración Inicial (Crea el admin si no existe)
+createAdmin();
+
+// 4. Importación y uso de Rutas
 app.use('/api/users', require('./routes/usersRoutes'));
 app.use('/api/students', require('./routes/studentsRoutes'));
 app.use('/api/categories', require('./routes/categoryRoutes')); 
@@ -23,9 +25,6 @@ app.use('/api/loans', require('./routes/loansRoutes'));
 app.use('/api/returns', require('./routes/returnRoutes'));
 app.use('/api/fines', require('./routes/fineRoutes'));
 app.use('/api/reservations', require('./routes/reservationsRoutes'));
-
-// 4. Configuración Inicial
-createAdmin();
 
 // 5. Endpoint de Status
 app.get('/api/status', (req, res) => {

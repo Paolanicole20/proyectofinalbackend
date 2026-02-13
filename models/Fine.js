@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const fineSchema = new mongoose.Schema({
     estudianteId: {
         type: mongoose.Schema.Types.ObjectId,
-        ref: 'Students', 
+        ref: 'Student', 
         required: true
     },
     prestamoId: {
