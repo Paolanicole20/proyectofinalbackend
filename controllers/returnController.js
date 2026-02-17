@@ -5,36 +5,28 @@ const Multa = require('../models/Fine');
 const Reservacion = require('../models/Reservation');
 require('dotenv').config();
 
+// --- CREAR DEVOLUCIÓN ---
 exports.createReturn = async (req, res) => {
+    console.log("--- INICIO DE PROCESO DE DEVOLUCIÓN ---");
     try {
         const { prestamoId, fechaDevolucionReal, estadoLibro, observaciones } = req.body;
         
-        // 1. Verificar que el préstamo existe y está activo
-        const prestamo = await Prestamo.findById(prestamoId)
-            .populate('estudianteId')
-            .populate('libroId');
+        // 1. Poblamos para tener acceso a los IDs de estudiante y libro
+        const prestamo = await Prestamo.findById(prestamoId).populate('estudianteId').populate('libroId');
         
         if (!prestamo) {
-            return res.status(404).json({
-                ok: false,
-                errores: ['Préstamo no encontrado']
-            });
+            return res.status(404).json({ ok: false, errores: ['Préstamo no encontrado'] });
         }
         
-        if (prestamo.estado !== 'activo') {
-            return res.status(400).json({
-                ok: false,
-                errores: ['Este préstamo ya fue devuelto']
-            });
-        }
-        
-        // 2. Calcular días de retraso
         const fechaDevReal = new Date(fechaDevolucionReal);
         const fechaDevEsperada = new Date(prestamo.fechaDevolucionEsperada);
+        fechaDevReal.setHours(0,0,0,0);
+        fechaDevEsperada.setHours(0,0,0,0);
+
         const diffTime = fechaDevReal - fechaDevEsperada;
         const diasRetraso = Math.max(0, Math.ceil(diffTime / (1000 * 60 * 60 * 24)));
-        
-        // 3. Crear el registro de devolución
+
+        // 2. Crear Devolución
         const newDevolucion = new Devolucion({
             prestamoId,
             fechaDevolucionReal: fechaDevReal,
@@ -43,73 +35,70 @@ exports.createReturn = async (req, res) => {
             observaciones
         });
         await newDevolucion.save();
-        
-        // 4. Actualizar estado del préstamo a 'devuelto'
+
+        // 3. Actualizar Préstamo
         prestamo.estado = 'devuelto';
         await prestamo.save();
-        
-        // 5. Devolver el libro al inventario (+1)
-        const libro = await Libro.findById(prestamo.libroId);
-        libro.cantidadDisponible += 1;
-        await libro.save();
-        
-        // 6. Si hay retraso, generar multa automáticamente ($1.00 por día)
+
+        // 4. Actualizar Stock del Libro (Usando $inc para mayor seguridad)
+        if (prestamo.libroId) {
+            await Libro.findByIdAndUpdate(prestamo.libroId._id, { $inc: { cantidadDisponible: 1 } });
+        }
+
+        // 5. Generar Multa
+        let montoCalculado = 0;
         if (diasRetraso > 0) {
-            const montoPorDia = 1.00;
-            const montoTotal = diasRetraso * montoPorDia;
-            
+            montoCalculado = diasRetraso * 1.0;
             const newMulta = new Multa({
-                devolucionId: newDevolucion._id,
-                estudianteId: prestamo.estudianteId._id,
-                diasRetraso,
-                montoPorDia,
-                montoTotal,
+                // Usamos el encadenamiento opcional ?. por si el populate falló o el estudiante fue borrado
+                estudianteId: prestamo.estudianteId?._id,
+                prestamoId: prestamo._id,
+                monto: montoCalculado,
                 estado: 'pendiente'
             });
             await newMulta.save();
         }
-        
-        // 7. Sistema de Reservaciones: Notificar al siguiente en la fila
-        const reservacionPendiente = await Reservacion.findOne({
-            libroId: prestamo.libroId._id,
-            estado: 'pendiente'
-        }).sort({ fechaReservacion: 1 }); // Primero en llegar, primero en ser atendido
-        
-        if (reservacionPendiente) {
-            reservacionPendiente.estado = 'disponible';
-            reservacionPendiente.fechaNotificacion = new Date();
-            const fechaVencimiento = new Date();
-            fechaVencimiento.setDate(fechaVencimiento.getDate() + 3); // 3 días para recogerlo
-            reservacionPendiente.fechaVencimiento = fechaVencimiento;
-            await reservacionPendiente.save();
+
+        // 6. Notificar Reservaciones (Ajuste de lógica)
+        if (prestamo.libroId) {
+            const reservacionPendiente = await Reservacion.findOne({
+                libroId: prestamo.libroId._id,
+                estado: 'pendiente'
+            }).sort({ fechaReservacion: 1 });
+
+            if (reservacionPendiente) {
+                const fechaVencimiento = new Date();
+                fechaVencimiento.setDate(fechaVencimiento.getDate() + 3);
+                
+                await Reservacion.findByIdAndUpdate(reservacionPendiente._id, {
+                    estado: 'disponible',
+                    fechaNotificacion: new Date(),
+                    fechaVencimiento: fechaVencimiento
+                });
+            }
         }
 
         const mensaje = diasRetraso > 0 
-            ? `Devolución registrada. Se generó una multa de $${montoTotal}.00 por ${diasRetraso} día(s) de retraso`
+            ? `Devolución exitosa. Multa de $${montoCalculado.toFixed(2)} generada.`
             : 'Devolución registrada exitosamente';
 
-        res.status(201).json({ msg: mensaje });
+        return res.status(201).json({ msg: mensaje });
+
     } catch (error) {
-        if (error.name === 'ValidationError') {
-            const errores = Object.values(error.errors).map(err => err.message);
-            return res.status(400).json({ ok: false, errores });
-        }
-        res.status(500).json({ error: error.message });
+        console.error("❌ ERROR CRÍTICO EN BACKEND:", error.message);
+        return res.status(500).json({ ok: false, error: error.message });
     }
 };
 
+// --- RESTO DE FUNCIONES ---
 exports.getReturns = async (req, res) => {
     try {
-        const { estadoLibro } = req.query;
-        let query = {};
-        if (estadoLibro) query.estadoLibro = estadoLibro;
-
-        const devoluciones = await Devolucion.find(query)
+        const devoluciones = await Devolucion.find()
             .populate({
                 path: 'prestamoId',
                 populate: [
-                    { path: 'estudianteId', select: 'matricula nombres apellidos' },
-                    { path: 'libroId', select: 'isbn titulo autor' }
+                    { path: 'estudianteId', select: 'nombres apellidos' },
+                    { path: 'libroId', select: 'titulo' }
                 ]
             })
             .sort({ fechaRegistro: -1 });
@@ -124,12 +113,9 @@ exports.getReturnById = async (req, res) => {
         const devolucion = await Devolucion.findById(req.params.id)
             .populate({
                 path: 'prestamoId',
-                populate: [
-                    { path: 'estudianteId', select: 'matricula nombres apellidos correo' },
-                    { path: 'libroId', select: 'isbn titulo autor editorial' }
-                ]
+                populate: ['estudianteId', 'libroId']
             });
-        if(!devolucion) return res.status(404).json({msg: 'Devolución no encontrada'});
+        if (!devolucion) return res.status(404).json({ msg: 'Devolución no encontrada' });
         res.json(devolucion);
     } catch (error) {
         res.status(500).json({ error: error.message });
@@ -138,23 +124,9 @@ exports.getReturnById = async (req, res) => {
 
 exports.updateReturn = async (req, res) => {
     try {
-        const updatedDevolucion = await Devolucion.findByIdAndUpdate(
-            req.params.id, 
-            req.body, 
-            { new: true }
-        ).populate({
-            path: 'prestamoId',
-            populate: [
-                { path: 'estudianteId', select: 'matricula nombres apellidos' },
-                { path: 'libroId', select: 'isbn titulo autor' }
-            ]
-        });
-        res.json(updatedDevolucion);
+        const updated = await Devolucion.findByIdAndUpdate(req.params.id, req.body, { new: true });
+        res.json(updated);
     } catch (error) {
-        if (error.name === 'ValidationError') {
-            const errores = Object.values(error.errors).map(err => err.message);
-            return res.status(400).json({ ok: false, errores });
-        }
         res.status(500).json({ error: error.message });
     }
 };
@@ -162,7 +134,7 @@ exports.updateReturn = async (req, res) => {
 exports.deleteReturn = async (req, res) => {
     try {
         await Devolucion.findByIdAndDelete(req.params.id);
-        res.json({ msg: 'Devolución eliminada' });
+        res.json({ msg: 'Registro de devolución eliminado' });
     } catch (error) {
         res.status(500).json({ error: error.message });
     }
