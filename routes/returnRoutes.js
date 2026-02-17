@@ -1,9 +1,6 @@
 const express = require('express');
 const router = express.Router();
-
-
-const returnsController = require('../controllers/returnController'); 
-
+const returnsController = require('../controllers/returnController');
 const auth = require('../middlewares/authMiddleware');
 
 router.get('/', auth, returnsController.getReturns);
